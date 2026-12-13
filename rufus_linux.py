@@ -13,12 +13,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ui.main_window import RufusMainWindow
+from ui.theme import apply_theme, load_saved_theme
 
 
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Rufus Linux Replica")
     app.setStyle("Fusion")
+    apply_theme(app, load_saved_theme())
     win = RufusMainWindow()
     win.show()
     return app.exec()

@@ -7,7 +7,7 @@ The dialog layouts, control hierarchy, English/Vietnamese localization tables (`
 ## Features
 
 - **1:1 Rufus 4.16.2445 UI** (`Drive Properties`, `Format Options`, `Status`, collapsible advanced sections, 4-icon Multi Toolbar, 3-pane status bar with elapsed timer)
-- **Live Localization**: Switch between English (`en-US`) and Tiếng Việt (`vi-VN`)
+- **Live Localization & Themes**: Switch between English (`en-US`) / Tiếng Việt (`vi-VN`) and **Light / Dark Mode** (persisted in `~/.config/rufus-linux/settings.json`)
 - **All Core Dialogs**: Checksums (`MD5` / `SHA1` / `SHA256` / `SHA512`), live Log (`Clear` / `Save`), About & GPLv3 License, Settings, **Windows User Experience** (`autounattend.xml` generator), and **ISOHybrid Mode** (`ISO` vs `DD`)
 - **Safe USB Device Detection**: Enumerates removable USB drives (plus optional `List USB Hard Drives`) via `lsblk` while strictly blocking internal OS disks (`/`, `/home`, `/boot`, NVMe, LVM)
 - **Native Linux Flashing Backend** (elevated on demand via `pkexec`):
@@ -38,6 +38,7 @@ python3 rufus_linux.py
 | `Alt+F` | Toggle `List USB Hard Drives` |
 | `Ctrl+Alt+U` | Toggle binary (1024) / decimal (1000) size units |
 | `Ctrl+Alt+D` | Toggle Safe Dry-Run mode |
+| `Ctrl+Alt+T` | Toggle Light / Dark Mode |
 
 ## License
 

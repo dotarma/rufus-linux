@@ -9,8 +9,9 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QFont, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFrame,
@@ -45,115 +46,38 @@ from ui.dialogs import (
     SettingsDialog,
     WindowsUserExperienceDialog,
 )
+from ui.theme import apply_theme, load_saved_theme, save_theme
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 
-RUFUS_QSS = """
-QMainWindow, QWidget#CentralWidget {
-    background-color: #F0F0F0;
-    color: #111111;
-    font-family: "Segoe UI", "Noto Sans", "Liberation Sans", sans-serif;
-    font-size: 9pt;
-}
-QLabel {
-    color: #111111;
-}
-QLabel#SectionHeader {
-    color: #003399;
-    font-weight: 600;
-    font-size: 9.5pt;
-}
-QFrame#SectionLine {
-    color: #D0D0D0;
-    background-color: #D0D0D0;
-    max-height: 1px;
-}
-QComboBox, QLineEdit {
-    background-color: #FFFFFF;
-    color: #111111;
-    border: 1px solid #ADADAD;
-    border-radius: 2px;
-    padding: 3px 6px;
-    min-height: 20px;
-}
-QComboBox:disabled, QLineEdit:disabled {
-    background-color: #EAEAEA;
-    color: #777777;
-}
-QComboBox:focus, QLineEdit:focus {
-    border: 1px solid #0078D7;
-}
-QPushButton {
-    background-color: #E1E1E1;
-    color: #111111;
-    border: 1px solid #ADADAD;
-    border-radius: 2px;
-    padding: 4px 10px;
-    min-height: 20px;
-}
-QPushButton:hover {
-    background-color: #E5F1FB;
-    border: 1px solid #0078D7;
-}
-QPushButton:pressed {
-    background-color: #CCE4F7;
-}
-QPushButton:disabled {
-    background-color: #EAEAEA;
-    color: #888888;
-    border: 1px solid #CCCCCC;
-}
-QPushButton#ToggleLink {
-    background: transparent;
-    border: none;
-    text-align: left;
-    color: #111111;
-    padding: 2px 0px;
-}
-QPushButton#ToggleLink:hover {
-    color: #003399;
-}
-QToolButton#IconBtn {
-    background-color: transparent;
-    border: 1px solid transparent;
-    border-radius: 2px;
-    padding: 2px;
-}
-QToolButton#IconBtn:hover {
-    background-color: #E5F1FB;
-    border: 1px solid #0078D7;
-}
-QToolButton#IconBtn:disabled {
-    opacity: 0.4;
-}
-QCheckBox {
-    spacing: 6px;
-    color: #111111;
-}
-QProgressBar#RufusProgress {
-    border: 1px solid #BCBCBC;
-    background-color: #E6E6E6;
-    text-align: center;
-    color: #111111;
-    font-weight: 600;
-    min-height: 20px;
-    max-height: 20px;
-}
-QProgressBar#RufusProgress::chunk {
-    background-color: #06B025;
-}
-QProgressBar#RufusProgress[state="error"]::chunk {
-    background-color: #D93025;
-}
-QStatusBar {
-    background-color: #F0F0F0;
-    border-top: 1px solid #D0D0D0;
-    color: #222222;
-}
-QStatusBar::item {
-    border: none;
-}
-"""
+
+def _theme_icon(is_dark: bool) -> QIcon:
+    """Draw a crisp 24x24 sun (in dark mode) or crescent moon (in light mode) icon matching Rufus icons."""
+    pm = QPixmap(24, 24)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    stroke = QColor("#60CDFF" if is_dark else "#2B74B5")
+    pen = QPen(stroke, 1.8)
+    pen.setCapStyle(Qt.RoundCap)
+    p.setPen(pen)
+    if is_dark:
+        # Sun icon (click to switch to Light)
+        p.drawEllipse(8, 8, 8, 8)
+        for x1, y1, x2, y2 in [
+            (12, 3, 12, 5), (12, 19, 12, 21),
+            (3, 12, 5, 12), (19, 12, 21, 12),
+            (5.6, 5.6, 7.0, 7.0), (17.0, 17.0, 18.4, 18.4),
+            (18.4, 5.6, 17.0, 7.0), (7.0, 17.0, 5.6, 18.4),
+        ]:
+            p.drawLine(int(x1), int(y1), int(x2), int(y2))
+    else:
+        # Crescent moon icon (click to switch to Dark)
+        p.setBrush(Qt.NoBrush)
+        p.drawArc(5, 5, 14, 14, 65 * 16, 235 * 16)
+        p.drawArc(9, 4, 11, 12, 130 * 16, 145 * 16)
+    p.end()
+    return QIcon(pm)
 
 
 def _icon(name: str) -> QIcon:
@@ -192,6 +116,7 @@ class RufusMainWindow(QMainWindow):
         self.current_image: Optional[ImageInfo] = None
         self.binary_units = False
         self.dry_run = False
+        self.theme = load_saved_theme()
         self._busy = False
         self._start_ts: float = 0.0
         self._flash_worker: Optional[FlashWorker] = None
@@ -200,12 +125,12 @@ class RufusMainWindow(QMainWindow):
         self.setWindowTitle("Rufus 4.16.2445")
         self.setWindowIcon(_icon("rufus_icon.png"))
         self.setFixedWidth(438)
-        self.setStyleSheet(RUFUS_QSS)
 
         self.log_dialog = LogDialog(self.loc, self)
 
         self._build_ui()
         self._build_shortcuts()
+        self.set_theme(self.theme, persist=False)
         self._retranslate()
         self._log_startup_banner()
 
@@ -452,7 +377,13 @@ class RufusMainWindow(QMainWindow):
         self.btn_log.setFixedSize(28, 28)
         self.btn_log.clicked.connect(self._toggle_log)
 
-        for b in (self.btn_lang, self.btn_about, self.btn_settings, self.btn_log):
+        self.btn_theme = QToolButton()
+        self.btn_theme.setObjectName("IconBtn")
+        self.btn_theme.setIconSize(QSize(20, 20))
+        self.btn_theme.setFixedSize(28, 28)
+        self.btn_theme.clicked.connect(self._toggle_theme)
+
+        for b in (self.btn_lang, self.btn_about, self.btn_settings, self.btn_log, self.btn_theme):
             bottom.addWidget(b)
 
         bottom.addStretch()
@@ -494,6 +425,7 @@ class RufusMainWindow(QMainWindow):
         QShortcut(QKeySequence("Alt+F"), self, activated=self._cheat_usb_hdd)
         QShortcut(QKeySequence("Ctrl+Alt+U"), self, activated=self._cheat_binary_units)
         QShortcut(QKeySequence("Ctrl+Alt+D"), self, activated=self._cheat_dry_run)
+        QShortcut(QKeySequence("Ctrl+Alt+T"), self, activated=self._toggle_theme)
 
     # ------------------------------------------------------------ i18n
     def _retranslate(self) -> None:
@@ -640,11 +572,31 @@ class RufusMainWindow(QMainWindow):
         self.log(f"Language switched to {code}")
 
     def _open_settings(self) -> None:
-        dlg = SettingsDialog(self.loc, self.dry_run, self)
+        dlg = SettingsDialog(self.loc, self.dry_run, self.theme, self)
         if dlg.exec():
             self.dry_run = dlg.dry_run_enabled
             self.sb_mid.setText("DRY-RUN" if self.dry_run else "")
             self.log(f"Dry-run mode {'enabled' if self.dry_run else 'disabled'}")
+            if dlg.selected_theme != self.theme:
+                self.set_theme(dlg.selected_theme, persist=True)
+
+    def _toggle_theme(self) -> None:
+        next_theme = "light" if self.theme == "dark" else "dark"
+        self.set_theme(next_theme, persist=True)
+        self.log(f"Theme switched to {next_theme} mode")
+
+    def set_theme(self, theme: str, persist: bool = True) -> None:
+        self.theme = "dark" if theme == "dark" else "light"
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            apply_theme(app, self.theme)
+        is_dark = self.theme == "dark"
+        self.btn_theme.setIcon(_theme_icon(is_dark))
+        self.btn_theme.setToolTip(
+            "Switch to Light Mode (Ctrl+Alt+T)" if is_dark else "Switch to Dark Mode (Ctrl+Alt+T)"
+        )
+        if persist:
+            save_theme(self.theme)
 
     def _cheat_usb_hdd(self) -> None:
         self.chk_usb_hdd.setChecked(not self.chk_usb_hdd.isChecked())
@@ -1236,3 +1188,24 @@ class RufusMainWindow(QMainWindow):
         self.sb_left.setText(self.loc.fmt("MSG_043", err[:60]))
         self.log(f"FAILED: {err}")
         QMessageBox.critical(self, self.loc.get("MSG_042", "Error"), err)
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        if self._busy:
+            reply = QMessageBox.warning(
+                self,
+                self.loc.get("MSG_049", "Rufus - Cancellation"),
+                self.loc.get("MSG_105", "Cancelling may leave the device in an UNUSABLE state.\nAre you sure?"),
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if reply != QMessageBox.Yes:
+                event.ignore()
+                return
+            if self._flash_worker and self._flash_worker.isRunning():
+                self._flash_worker.request_cancel()
+                self._flash_worker.wait(5000)
+            if self._hash_worker and self._hash_worker.isRunning():
+                self._hash_worker.request_cancel()
+                self._hash_worker.wait(5000)
+        self.log_dialog.close()
+        event.accept()

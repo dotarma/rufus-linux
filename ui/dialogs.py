@@ -248,14 +248,20 @@ class AboutDialog(QDialog):
 
 
 class SettingsDialog(QDialog):
-    """Replica of IDD_UPDATE_POLICY (Update policy and settings + Linux dry-run option)."""
+    """Replica of IDD_UPDATE_POLICY (Update policy and settings + theme & dry-run)."""
 
-    def __init__(self, loc: Localizer, dry_run: bool, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        loc: Localizer,
+        dry_run: bool,
+        theme: str = "light",
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self.loc = loc
         self.setWindowTitle(loc.get("IDD_UPDATE_POLICY", "Update policy and settings"))
         self.setWindowIcon(_app_icon())
-        self.setFixedSize(460, 315)
+        self.setFixedSize(465, 345)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 12)
@@ -295,10 +301,15 @@ class SettingsDialog(QDialog):
         ])
         self.cmb_beta = QComboBox()
         self.cmb_beta.addItems([loc.get("MSG_009", "No"), loc.get("MSG_008", "Yes")])
+        self.cmb_theme = QComboBox()
+        self.cmb_theme.addItem("Light", "light")
+        self.cmb_theme.addItem("Dark", "dark")
+        self.cmb_theme.setCurrentIndex(1 if theme == "dark" else 0)
         self.chk_dry_run = QCheckBox("Safe Dry-Run mode (simulate without writing)")
         self.chk_dry_run.setChecked(dry_run)
         form.addRow(loc.get("IDS_UPDATE_FREQUENCY_TXT", "Check for updates"), self.cmb_freq)
         form.addRow(loc.get("IDS_INCLUDE_BETAS_TXT", "Include beta versions"), self.cmb_beta)
+        form.addRow("Appearance / Theme", self.cmb_theme)
         form.addRow(self.chk_dry_run)
         bottom.addWidget(grp, 1)
 
@@ -327,6 +338,10 @@ class SettingsDialog(QDialog):
     @property
     def dry_run_enabled(self) -> bool:
         return self.chk_dry_run.isChecked()
+
+    @property
+    def selected_theme(self) -> str:
+        return str(self.cmb_theme.currentData() or "light")
 
 
 class WindowsUserExperienceDialog(QDialog):
