@@ -5,17 +5,30 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication
 
 CONFIG_PATH = Path.home() / ".config" / "rufus-linux" / "settings.json"
+FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+_FONTS_LOADED = False
+
+DEFAULT_FONT_FAMILIES = [
+    "Segoe UI",
+    "Segoe UI Variable",
+    "Segoe UI Symbol",
+    "Selawik",
+    "Noto Sans",
+    "Liberation Sans",
+]
 
 LIGHT_QSS = """
+QWidget {
+    font-family: "Segoe UI", "Segoe UI Variable", "Segoe UI Symbol", "Selawik", "Noto Sans", "Liberation Sans", sans-serif;
+    font-size: 9pt;
+}
 QMainWindow, QDialog, QWidget#CentralWidget {
     background-color: #F0F0F0;
     color: #111111;
-    font-family: "Segoe UI", "Noto Sans", "Liberation Sans", sans-serif;
-    font-size: 9pt;
 }
 QLabel {
     color: #111111;
@@ -144,6 +157,10 @@ QMenu::item:selected {
     background-color: #0078D7;
     color: #FFFFFF;
 }
+QPlainTextEdit#MonoView, QLineEdit#MonoView {
+    font-family: "JetBrainsMono Nerd Font", "Noto Sans Mono", "Liberation Mono", monospace;
+    font-size: 9pt;
+}
 QToolTip {
     background-color: #FFFFE1;
     color: #111111;
@@ -153,11 +170,13 @@ QToolTip {
 """
 
 DARK_QSS = """
+QWidget {
+    font-family: "Segoe UI", "Segoe UI Variable", "Segoe UI Symbol", "Selawik", "Noto Sans", "Liberation Sans", sans-serif;
+    font-size: 9pt;
+}
 QMainWindow, QDialog, QWidget#CentralWidget {
     background-color: #202020;
     color: #F3F3F3;
-    font-family: "Segoe UI", "Noto Sans", "Liberation Sans", sans-serif;
-    font-size: 9pt;
 }
 QLabel {
     color: #F3F3F3;
@@ -290,6 +309,10 @@ QMenu::item:selected {
     background-color: #005FB8;
     color: #FFFFFF;
 }
+QPlainTextEdit#MonoView, QLineEdit#MonoView {
+    font-family: "JetBrainsMono Nerd Font", "Noto Sans Mono", "Liberation Mono", monospace;
+    font-size: 9pt;
+}
 QToolTip {
     background-color: #2D2D2D;
     color: #F3F3F3;
@@ -369,8 +392,25 @@ def _build_palette(theme: str) -> QPalette:
     return pal
 
 
+def load_app_fonts(app: QApplication) -> str:
+    """Load any local font files from assets/fonts and set Segoe UI (9pt) as default app font."""
+    global _FONTS_LOADED
+    if not _FONTS_LOADED and FONTS_DIR.is_dir():
+        for ext in ("*.ttf", "*.otf", "*.ttc"):
+            for fp in sorted(FONTS_DIR.glob(ext)):
+                QFontDatabase.addApplicationFont(str(fp))
+        _FONTS_LOADED = True
+
+    font = QFont("Segoe UI", 9)
+    font.setFamilies(DEFAULT_FONT_FAMILIES)
+    font.setStyleStrategy(QFont.PreferAntialias)
+    app.setFont(font)
+    return font.family()
+
+
 def apply_theme(app: QApplication, theme: str) -> None:
-    """Apply 'light' or 'dark' theme across the entire QApplication."""
+    """Apply 'light' or 'dark' theme and Segoe UI default font across the entire QApplication."""
+    load_app_fonts(app)
     theme = "dark" if theme == "dark" else "light"
     app.setPalette(_build_palette(theme))
     app.setStyleSheet(DARK_QSS if theme == "dark" else LIGHT_QSS)

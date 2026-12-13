@@ -87,11 +87,13 @@ class ChecksumsDialog(QDialog):
             val = hashes.get(key, "")
             if multiline:
                 ed = QPlainTextEdit(val)
+                ed.setObjectName("MonoView")
                 ed.setReadOnly(True)
                 ed.setFont(mono)
                 ed.setFixedHeight(44 if key == "sha256" else 68)
             else:
                 ed = QLineEdit(val)
+                ed.setObjectName("MonoView")
                 ed.setReadOnly(True)
                 ed.setFont(mono)
             form.addRow(QLabel(label), ed)
@@ -123,6 +125,7 @@ class LogDialog(QDialog):
         layout.setSpacing(8)
 
         self.text = QPlainTextEdit()
+        self.text.setObjectName("MonoView")
         self.text.setReadOnly(True)
         self.text.setFont(QFont("Monospace", 9))
         layout.addWidget(self.text)
@@ -172,6 +175,7 @@ class LicenseDialog(QDialog):
 
         layout = QVBoxLayout(self)
         ed = QPlainTextEdit(GPLV3_SUMMARY)
+        ed.setObjectName("MonoView")
         ed.setReadOnly(True)
         ed.setFont(QFont("Monospace", 9))
         layout.addWidget(ed)
