@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
 )
 
-from core.devices import USBDevice, format_size, list_usb_devices
+from core.devices import PartitionInfo, USBDevice, format_size, list_usb_devices
 from core.flasher import ChecksumWorker, FlashWorker
 from core.iso_inspector import ImageInfo, inspect_image
 from core.loc import LANGUAGES, Localizer
@@ -42,11 +42,12 @@ from ui.dialogs import (
     AboutDialog,
     ChecksumsDialog,
     IsoHybridDialog,
+    LeaveFreeSpaceDialog,
     LogDialog,
     SettingsDialog,
     WindowsUserExperienceDialog,
 )
-from ui.theme import apply_theme, load_saved_theme, save_theme
+from ui.theme import apply_theme, load_app_settings, save_app_settings, save_theme
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 
@@ -114,9 +115,12 @@ class RufusMainWindow(QMainWindow):
         self.loc = Localizer("en-US")
         self.devices: List[USBDevice] = []
         self.current_image: Optional[ImageInfo] = None
+        saved = load_app_settings()
         self.binary_units = False
         self.dry_run = False
-        self.theme = load_saved_theme()
+        self.theme = str(saved.get("theme", "light"))
+        self.exp_flash_partition = bool(saved.get("exp_flash_partition", False))
+        self.exp_ask_free_space = bool(saved.get("exp_ask_free_space", False))
         self._busy = False
         self._start_ts: float = 0.0
         self._flash_worker: Optional[FlashWorker] = None
@@ -131,6 +135,7 @@ class RufusMainWindow(QMainWindow):
         self._build_ui()
         self._build_shortcuts()
         self.set_theme(self.theme, persist=False)
+        self._update_experimental_ui()
         self._retranslate()
         self._log_startup_banner()
 
@@ -176,6 +181,19 @@ class RufusMainWindow(QMainWindow):
         dev_row.addWidget(self.cmb_device, 1)
         dev_row.addWidget(self.btn_save_img)
         root.addLayout(dev_row)
+
+        # Experimental: Target partition selector (only visible when enabled in EXPERIMENTAL SETTINGS)
+        self.part_target_container = QWidget()
+        pt_target_v = QVBoxLayout(self.part_target_container)
+        pt_target_v.setContentsMargins(0, 2, 0, 0)
+        pt_target_v.setSpacing(3)
+        self.lbl_target_part = QLabel("Target partition (Experimental)")
+        self.cmb_target_part = QComboBox()
+        self.cmb_target_part.currentIndexChanged.connect(self._on_target_part_changed)
+        pt_target_v.addWidget(self.lbl_target_part)
+        pt_target_v.addWidget(self.cmb_target_part)
+        self.part_target_container.setVisible(False)
+        root.addWidget(self.part_target_container)
 
         # Boot selection (id=2015, 1011, 1025, 1014)
         self.lbl_boot = QLabel("Boot selection")
@@ -432,6 +450,11 @@ class RufusMainWindow(QMainWindow):
         L = self.loc
         self.hdr_drive.setText(L.get("IDS_DRIVE_PROPERTIES_TXT", "Drive Properties"))
         self.lbl_device.setText(L.get("IDS_DEVICE_TXT", "Device"))
+        self.lbl_target_part.setText(
+            "Phân vùng đích (Experimental)"
+            if L.lang == "vi-VN"
+            else "Target partition (Experimental)"
+        )
         self.lbl_boot.setText(L.get("IDS_BOOT_SELECTION_TXT", "Boot selection"))
         self.btn_select.setText(L.get("IDC_SELECT", "SELECT").upper())
         self.lbl_part_scheme.setText(L.get("IDS_PARTITION_TYPE_TXT", "Partition scheme"))
@@ -501,6 +524,7 @@ class RufusMainWindow(QMainWindow):
         self.cmb_img_opt.setCurrentIndex(cur_io)
 
         self._populate_boot_options(keep_index=True)
+        self._populate_target_partitions()
         self._populate_filesystems()
         self._sync_target_system()
         self._update_image_option_visibility()
@@ -572,13 +596,50 @@ class RufusMainWindow(QMainWindow):
         self.log(f"Language switched to {code}")
 
     def _open_settings(self) -> None:
-        dlg = SettingsDialog(self.loc, self.dry_run, self.theme, self)
+        dlg = SettingsDialog(
+            self.loc,
+            self.dry_run,
+            self.theme,
+            exp_flash_partition=self.exp_flash_partition,
+            exp_ask_free_space=self.exp_ask_free_space,
+            parent=self,
+        )
         if dlg.exec():
             self.dry_run = dlg.dry_run_enabled
-            self.sb_mid.setText("DRY-RUN" if self.dry_run else "")
+            exp_changed = (
+                dlg.exp_flash_partition_enabled != self.exp_flash_partition
+                or dlg.exp_ask_free_space_enabled != self.exp_ask_free_space
+            )
+            self.exp_flash_partition = dlg.exp_flash_partition_enabled
+            self.exp_ask_free_space = dlg.exp_ask_free_space_enabled
+            if exp_changed:
+                save_app_settings({
+                    "exp_flash_partition": self.exp_flash_partition,
+                    "exp_ask_free_space": self.exp_ask_free_space,
+                })
+                self.log(
+                    f"[EXPERIMENTAL] Flash-to-partition={'ON' if self.exp_flash_partition else 'OFF'}, "
+                    f"Ask-leave-free-space={'ON' if self.exp_ask_free_space else 'OFF'}"
+                )
+            self._update_experimental_ui()
             self.log(f"Dry-run mode {'enabled' if self.dry_run else 'disabled'}")
             if dlg.selected_theme != self.theme:
                 self.set_theme(dlg.selected_theme, persist=True)
+
+    def _update_mid_badge(self) -> None:
+        tags = []
+        if self.dry_run:
+            tags.append("DRY-RUN")
+        if self.exp_flash_partition or self.exp_ask_free_space:
+            tags.append("EXP")
+        self.sb_mid.setText(" | ".join(tags))
+
+    def _update_experimental_ui(self) -> None:
+        self.part_target_container.setVisible(self.exp_flash_partition)
+        self._populate_target_partitions()
+        self._on_target_part_changed()
+        self._update_mid_badge()
+        self.adjustSize()
 
     def _toggle_theme(self) -> None:
         next_theme = "light" if self.theme == "dark" else "dark"
@@ -619,7 +680,7 @@ class RufusMainWindow(QMainWindow):
 
     def _cheat_dry_run(self) -> None:
         self.dry_run = not self.dry_run
-        self.sb_mid.setText("DRY-RUN" if self.dry_run else "")
+        self._update_mid_badge()
         msg = f"Dry-run simulation {'enabled' if self.dry_run else 'disabled'}"
         self.sb_left.setText(msg)
         self.log(msg)
@@ -669,15 +730,59 @@ class RufusMainWindow(QMainWindow):
             return self.devices[idx]
         return None
 
+    @property
+    def selected_partition(self) -> Optional[PartitionInfo]:
+        if not self.exp_flash_partition:
+            return None
+        data = self.cmb_target_part.currentData()
+        return data if isinstance(data, PartitionInfo) else None
+
+    def _populate_target_partitions(self) -> None:
+        dev = self.selected_device
+        prev_path = self.selected_partition.path if self.selected_partition else None
+        self.cmb_target_part.blockSignals(True)
+        self.cmb_target_part.clear()
+        if dev:
+            whole_lbl = (
+                f"Toàn bộ USB ({dev.path})"
+                if self.loc.lang == "vi-VN"
+                else f"Whole USB drive ({dev.path})"
+            )
+            self.cmb_target_part.addItem(whole_lbl, None)
+            restore_idx = 0
+            for idx, p in enumerate(dev.partitions, start=1):
+                sz = format_size(p.size_bytes, binary=self.binary_units)
+                meta = ", ".join(x for x in [p.label or "no label", p.fstype or "raw", sz] if x)
+                self.cmb_target_part.addItem(f"{p.path} [{meta}]", p)
+                if p.path == prev_path:
+                    restore_idx = idx
+            self.cmb_target_part.setCurrentIndex(restore_idx)
+        else:
+            self.cmb_target_part.addItem("(No device)", None)
+        self.cmb_target_part.blockSignals(False)
+
+    def _on_target_part_changed(self) -> None:
+        part = self.selected_partition
+        is_part = part is not None
+        is_dd_only = bool(self.current_image and self.current_image.is_dd_only and self.cmb_boot.currentData() == "image")
+        self.cmb_part_scheme.setEnabled(not is_part and not is_dd_only and not self._busy)
+        self.cmb_target_sys.setEnabled(not is_part and not is_dd_only and not self._busy)
+        if is_part and not self.current_image:
+            self.ed_vol_label.setText(part.label or "NO_LABEL")
+        self._populate_filesystems()
+        self._update_image_option_visibility()
+
     def _on_device_changed(self) -> None:
         dev = self.selected_device
         has_dev = dev is not None
         self.btn_save_img.setEnabled(has_dev and not self._busy)
         self.btn_start.setEnabled((has_dev or self.dry_run) and not self._busy)
+        self._populate_target_partitions()
         if dev and not self.current_image:
             self.ed_vol_label.setText(dev.primary_label or "NO_LABEL")
         self._populate_filesystems()
         self._update_persistence_bounds()
+        self._on_target_part_changed()
 
     # -------------------------------------------------------- Boot & ISO options
     def _populate_boot_options(self, keep_index: bool = False) -> None:
@@ -787,7 +892,7 @@ class RufusMainWindow(QMainWindow):
             self.cmb_img_opt.setVisible(True)
             self.persist_widget.setVisible(False)
             self.img_opt_container.setVisible(True)
-        elif info.has_persistence_support:
+        elif info.has_persistence_support and self.selected_partition is None:
             self.lbl_img_opt.setText(self.loc.get("MSG_123", "Persistent partition size"))
             self.cmb_img_opt.setVisible(False)
             self.persist_widget.setVisible(True)
@@ -861,7 +966,9 @@ class RufusMainWindow(QMainWindow):
     def _populate_filesystems(self) -> None:
         L = self.loc
         dev = self.selected_device
-        is_large = bool(dev and dev.size_bytes > 32 * 1024 * 1024 * 1024)
+        part = self.selected_partition
+        target_bytes = part.size_bytes if part else (dev.size_bytes if dev else 0)
+        is_large = target_bytes > 32 * 1024 * 1024 * 1024
         fat_label = "Large FAT32" if is_large else "FAT32"
         default_fs = "NTFS" if (self.current_image and self.current_image.is_windows and self.current_image.has_4gb_file) else fat_label
 
@@ -934,6 +1041,7 @@ class RufusMainWindow(QMainWindow):
         self._busy = busy
         for w in (
             self.cmb_device,
+            self.cmb_target_part,
             self.btn_save_img,
             self.cmb_boot,
             self.btn_checksum,
@@ -1045,6 +1153,7 @@ class RufusMainWindow(QMainWindow):
             return
 
         dev = self.selected_device
+        part = self.selected_partition
         if not dev and not self.dry_run:
             QMessageBox.warning(self, "Rufus", self.loc.get("MSG_061", "Please insert a removable media in drive."))
             return
@@ -1055,9 +1164,10 @@ class RufusMainWindow(QMainWindow):
             QMessageBox.warning(self, "Rufus", self.loc.get("MSG_086", "No image selected"))
             return
 
-        # Check image not on target drive (MSG_358/359)
+        # Check image not on target drive/partition (MSG_358/359)
         if dev and img:
-            for mp in dev.mountpoints:
+            check_mps = part.mountpoints if part else dev.mountpoints
+            for mp in check_mps:
                 if mp and os.path.realpath(img.path).startswith(os.path.realpath(mp) + os.sep):
                     QMessageBox.critical(
                         self,
@@ -1067,7 +1177,8 @@ class RufusMainWindow(QMainWindow):
                     return
 
         # Image too big check (MSG_088/089)
-        if dev and img and not img.is_compressed and img.size_bytes > dev.size_bytes:
+        target_capacity = part.size_bytes if part else (dev.size_bytes if dev else 0)
+        if target_capacity > 0 and img and not img.is_compressed and img.size_bytes > target_capacity:
             QMessageBox.critical(
                 self,
                 self.loc.get("MSG_088", "Image is too big"),
@@ -1109,8 +1220,21 @@ class RufusMainWindow(QMainWindow):
         elif boot_kind == "freedos":
             mode = "format_only"
 
-        # Multiple partitions warning (MSG_093/094)
-        if dev and len(dev.partitions) > 1:
+        # EXPERIMENTAL: Ask whether to leave unallocated free space (whole USB in ISO/format mode)
+        leave_free_space_mb = 0
+        if self.exp_ask_free_space and part is None and mode in {"iso_mode", "format_only"}:
+            total_mb = (dev.size_bytes // (1024 * 1024)) if dev else 32768
+            img_mb = (img.size_bytes // (1024 * 1024)) if (boot_kind == "image" and img) else 0
+            min_req_mb = img_mb + self._get_persistence_mb() + 256
+            fs_dlg = LeaveFreeSpaceDialog(self.loc, total_mb=total_mb, min_required_mb=min_req_mb, parent=self)
+            if not fs_dlg.exec():
+                return
+            leave_free_space_mb = fs_dlg.leave_free_space_mb
+            if leave_free_space_mb > 0:
+                self.log(f"[EXPERIMENTAL] User chose to leave {leave_free_space_mb} MiB unallocated free space.")
+
+        # Multiple partitions warning (MSG_093/094) — only when erasing the whole disk
+        if dev and part is None and len(dev.partitions) > 1:
             ans = QMessageBox.warning(
                 self,
                 self.loc.get("MSG_094", "Multiple partitions detected"),
@@ -1122,8 +1246,17 @@ class RufusMainWindow(QMainWindow):
                 return
 
         # Mandatory Rufus Data Destruction Warning (MSG_003)
-        dev_label = dev.display_name if dev else "[DRY-RUN VIRTUAL USB]"
-        warn_text = self.loc.fmt("MSG_003", dev_label)
+        if part is not None:
+            dev_label = f"PARTITION {part.path} [{part.label or 'no label'}, {format_size(part.size_bytes, self.binary_units)}]"
+            warn_text = (
+                self.loc.fmt("MSG_003", dev_label)
+                + "\n\n(Experimental partition-only mode: other partitions on this USB drive will be preserved.)"
+            )
+        else:
+            dev_label = dev.display_name if dev else "[DRY-RUN VIRTUAL USB]"
+            warn_text = self.loc.fmt("MSG_003", dev_label)
+            if leave_free_space_mb > 0:
+                warn_text += f"\n\n(Experimental: ~{leave_free_space_mb / 1024:.2f} GB unallocated free space will be reserved at the end of the drive.)"
         if self.dry_run:
             warn_text = "[DRY-RUN MODE — NO DATA WILL BE WRITTEN]\n\n" + warn_text
         confirm = QMessageBox.warning(
@@ -1139,6 +1272,7 @@ class RufusMainWindow(QMainWindow):
         job = {
             "mode": mode,
             "device": dev.path if dev else "/dev/sdz",
+            "target_partition": part.path if part else "",
             "image_path": img.path if (boot_kind == "image" and img) else "",
             "partition_scheme": self.cmb_part_scheme.currentText(),
             "file_system": fs,
@@ -1148,7 +1282,8 @@ class RufusMainWindow(QMainWindow):
             "extended_label": self.chk_ext_label.isChecked(),
             "bad_blocks": self.chk_bad_blocks.isChecked(),
             "bad_blocks_passes": self.cmb_passes.currentIndex() + 1,
-            "persistence_mb": self._get_persistence_mb(),
+            "persistence_mb": 0 if part else self._get_persistence_mb(),
+            "leave_free_space_mb": leave_free_space_mb,
             "allow_usb_hdd": self.chk_usb_hdd.isChecked(),
             "autounattend_xml": autounattend_xml,
         }

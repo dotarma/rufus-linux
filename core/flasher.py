@@ -71,10 +71,17 @@ class FlashWorker(QThread):
 
     def _run_dry_run(self) -> None:
         mode = self.job.get("mode", "iso_mode")
-        dev = self.job.get("device", "/dev/sdX")
+        target_part = self.job.get("target_partition") or ""
+        dev = target_part or self.job.get("device", "/dev/sdX")
         fs = self.job.get("file_system", "FAT32")
         scheme = self.job.get("partition_scheme", "GPT")
-        self.log_line.emit(f"[DRY-RUN] Simulating {mode} on {dev} ({scheme}/{fs}) — NO DATA WRITTEN")
+        free_mb = int(self.job.get("leave_free_space_mb") or 0)
+        extra = ""
+        if target_part:
+            extra += " [PARTITION-ONLY]"
+        if free_mb > 0:
+            extra += f" [LEAVE {free_mb} MiB FREE]"
+        self.log_line.emit(f"[DRY-RUN] Simulating {mode} on {dev} ({scheme}/{fs}){extra} — NO DATA WRITTEN")
         steps = [
             (8.0, "Closing existing volume..."),
             (18.0, "Clearing MBR/PBR/GPT structures..."),

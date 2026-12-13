@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QRadioButton,
+    QSlider,
+    QSpinBox,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -67,7 +69,7 @@ class ChecksumsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Checksums")
         self.setWindowIcon(_app_icon())
-        self.setFixedWidth(480)
+        self.setFixedWidth(520)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 12)
@@ -252,20 +254,22 @@ class AboutDialog(QDialog):
 
 
 class SettingsDialog(QDialog):
-    """Replica of IDD_UPDATE_POLICY (Update policy and settings + theme & dry-run)."""
+    """Replica of IDD_UPDATE_POLICY + Theme + EXPERIMENTAL SETTINGS."""
 
     def __init__(
         self,
         loc: Localizer,
         dry_run: bool,
         theme: str = "light",
+        exp_flash_partition: bool = False,
+        exp_ask_free_space: bool = False,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.loc = loc
         self.setWindowTitle(loc.get("IDD_UPDATE_POLICY", "Update policy and settings"))
         self.setWindowIcon(_app_icon())
-        self.setFixedSize(465, 345)
+        self.setFixedWidth(500)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 12)
@@ -289,7 +293,7 @@ class SettingsDialog(QDialog):
             "Local Linux replica does not run background services or contact external update servers."
         )
         policy.setReadOnly(True)
-        policy.setFixedHeight(130)
+        policy.setFixedHeight(115)
         top.addWidget(policy, 1)
         outer.addLayout(top)
 
@@ -339,6 +343,40 @@ class SettingsDialog(QDialog):
 
         outer.addLayout(bottom)
 
+        # ==================== EXPERIMENTAL SETTINGS ====================
+        exp_grp = QGroupBox("EXPERIMENTAL SETTINGS")
+        exp_grp.setObjectName("ExperimentalGroup")
+        exp_v = QVBoxLayout(exp_grp)
+        exp_v.setSpacing(6)
+        exp_note = QLabel(
+            "Enable experimental Linux flashing features below (disabled by default):"
+        )
+        exp_note.setWordWrap(True)
+        exp_v.addWidget(exp_note)
+
+        self.chk_exp_partition = QCheckBox(
+            "Flash to a specific partition instead of the whole USB drive"
+        )
+        self.chk_exp_partition.setChecked(exp_flash_partition)
+        self.chk_exp_partition.setToolTip(
+            "Shows a Target partition selector under Device so you can format/flash a single "
+            "existing USB partition (e.g. /dev/sda2) without touching the partition table or other partitions."
+        )
+        exp_v.addWidget(self.chk_exp_partition)
+
+        self.chk_exp_free_space = QCheckBox(
+            "Ask whether to leave unallocated free space before flashing"
+        )
+        self.chk_exp_free_space.setChecked(exp_ask_free_space)
+        self.chk_exp_free_space.setToolTip(
+            "Prompts on START to optionally reserve unallocated free space at the end of the USB drive "
+            "(for creating extra data partitions later)."
+        )
+        exp_v.addWidget(self.chk_exp_free_space)
+
+        outer.addWidget(exp_grp)
+        self.adjustSize()
+
     @property
     def dry_run_enabled(self) -> bool:
         return self.chk_dry_run.isChecked()
@@ -346,6 +384,14 @@ class SettingsDialog(QDialog):
     @property
     def selected_theme(self) -> str:
         return str(self.cmb_theme.currentData() or "light")
+
+    @property
+    def exp_flash_partition_enabled(self) -> bool:
+        return self.chk_exp_partition.isChecked()
+
+    @property
+    def exp_ask_free_space_enabled(self) -> bool:
+        return self.chk_exp_free_space.isChecked()
 
 
 class WindowsUserExperienceDialog(QDialog):
@@ -468,7 +514,7 @@ class IsoHybridDialog(QDialog):
         dd_str = loc.get("MSG_095", "DD Image")
         self.setWindowTitle(loc.fmt("MSG_274", "ISOHybrid", default="ISOHybrid image detected"))
         self.setWindowIcon(_app_icon())
-        self.setFixedWidth(480)
+        self.setFixedWidth(520)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 12)
@@ -509,3 +555,172 @@ class IsoHybridDialog(QDialog):
     @property
     def selected_mode(self) -> str:
         return "dd_mode" if self.rb_dd.isChecked() else "iso_mode"
+
+
+class LeaveFreeSpaceDialog(QDialog):
+    """Experimental prompt asking whether to leave unallocated free space at the end of USB."""
+
+    def __init__(
+        self,
+        loc: Localizer,
+        total_mb: int,
+        min_required_mb: int,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.loc = loc
+        self.total_mb = max(512, total_mb)
+        self.min_required_mb = max(256, min_required_mb)
+        self.max_free_mb = max(0, self.total_mb - self.min_required_mb)
+
+        is_vi = loc.lang == "vi-VN"
+        self.setWindowTitle(
+            "Để lại khoảng trống trên USB? (Experimental)"
+            if is_vi
+            else "Leave Unallocated Free Space? (Experimental)"
+        )
+        self.setWindowIcon(_app_icon())
+        self.setFixedWidth(520)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 12)
+        layout.setSpacing(10)
+
+        top = QHBoxLayout()
+        icon_lbl = QLabel()
+        pm = QPixmap(str(ASSETS_DIR / "rufus_icon.png"))
+        if not pm.isNull():
+            icon_lbl.setPixmap(pm.scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        icon_lbl.setAlignment(Qt.AlignTop)
+        top.addWidget(icon_lbl)
+
+        desc = QLabel(
+            "Bạn có muốn để lại một phần dung lượng trống (unallocated) ở cuối USB sau khi flash không?"
+            if is_vi
+            else "Do you want to leave unallocated free space at the end of the USB drive after flashing?"
+        )
+        desc.setWordWrap(True)
+        top.addWidget(desc, 1)
+        layout.addLayout(top)
+
+        self.rb_full = QRadioButton(
+            "Dùng toàn bộ dung lượng USB (mặc định)"
+            if is_vi
+            else "Use entire USB drive (default)"
+        )
+        self.rb_leave = QRadioButton(
+            "Để lại khoảng trống (unallocated) ở cuối USB:"
+            if is_vi
+            else "Leave unallocated free space at end of USB:"
+        )
+        self.rb_full.setChecked(True)
+        layout.addWidget(self.rb_full)
+        layout.addWidget(self.rb_leave)
+
+        # Controls row: slider + spinbox + unit
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setContentsMargins(20, 0, 0, 0)
+        ctrl_row.setSpacing(8)
+        self.slider = QSlider(Qt.Horizontal)
+        self.spin = QSpinBox()
+        self.spin.setFixedWidth(84)
+        self.cmb_unit = QComboBox()
+        self.cmb_unit.addItems(["GB", "MB"])
+        self.cmb_unit.setFixedWidth(60)
+        ctrl_row.addWidget(self.slider, 1)
+        ctrl_row.addWidget(self.spin)
+        ctrl_row.addWidget(self.cmb_unit)
+        layout.addLayout(ctrl_row)
+
+        self.lbl_summary = QLabel("")
+        self.lbl_summary.setWordWrap(True)
+        self.lbl_summary.setContentsMargins(20, 0, 0, 0)
+        layout.addWidget(self.lbl_summary)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        ok_btn = QPushButton(loc.get("IDOK", "OK"))
+        cancel_btn = QPushButton(loc.get("MSG_007", "Cancel"))
+        ok_btn.setFixedWidth(84)
+        cancel_btn.setFixedWidth(84)
+        ok_btn.setDefault(True)
+        ok_btn.clicked.connect(self.accept)
+        cancel_btn.clicked.connect(self.reject)
+        btns.addWidget(ok_btn)
+        btns.addWidget(cancel_btn)
+        layout.addLayout(btns)
+
+        self.rb_leave.toggled.connect(self._sync_enabled)
+        self.cmb_unit.currentIndexChanged.connect(self._rebuild_range)
+        self.slider.valueChanged.connect(self._on_slider)
+        self.spin.valueChanged.connect(self._on_spin)
+
+        if self.max_free_mb < 128:
+            self.rb_leave.setEnabled(False)
+        self._rebuild_range()
+        self._sync_enabled()
+
+    def _sync_enabled(self) -> None:
+        on = self.rb_leave.isChecked() and self.max_free_mb >= 128
+        self.slider.setEnabled(on)
+        self.spin.setEnabled(on)
+        self.cmb_unit.setEnabled(on)
+        self._update_summary()
+
+    def _rebuild_range(self) -> None:
+        is_gb = self.cmb_unit.currentText() == "GB"
+        max_u = (self.max_free_mb // 1024) if is_gb else self.max_free_mb
+        if is_gb and max_u < 1:
+            self.cmb_unit.blockSignals(True)
+            self.cmb_unit.setCurrentText("MB")
+            self.cmb_unit.blockSignals(False)
+            is_gb = False
+            max_u = self.max_free_mb
+        self.slider.blockSignals(True)
+        self.spin.blockSignals(True)
+        self.slider.setRange(0, max(0, int(max_u)))
+        self.spin.setRange(0, max(0, int(max_u)))
+        default_val = max(1, int(max_u // 2)) if max_u > 0 else 0
+        self.slider.setValue(default_val)
+        self.spin.setValue(default_val)
+        self.slider.blockSignals(False)
+        self.spin.blockSignals(False)
+        self._update_summary()
+
+    def _on_slider(self, v: int) -> None:
+        self.spin.blockSignals(True)
+        self.spin.setValue(v)
+        self.spin.blockSignals(False)
+        self._update_summary()
+
+    def _on_spin(self, v: int) -> None:
+        self.slider.blockSignals(True)
+        self.slider.setValue(v)
+        self.slider.blockSignals(False)
+        self._update_summary()
+
+    def _update_summary(self) -> None:
+        free_mb = self.leave_free_space_mb
+        used_mb = max(0, self.total_mb - free_mb)
+        if self.loc.lang == "vi-VN":
+            self.lbl_summary.setText(
+                f"Phân vùng flash: <b>{used_mb / 1024:.2f} GB</b> | "
+                f"Khoảng trống giữ lại: <b>{free_mb / 1024:.2f} GB</b> "
+                f"(Tổng: {self.total_mb / 1024:.2f} GB)"
+            )
+        else:
+            self.lbl_summary.setText(
+                f"Flash partition: <b>{used_mb / 1024:.2f} GB</b> | "
+                f"Unallocated free space: <b>{free_mb / 1024:.2f} GB</b> "
+                f"(Total: {self.total_mb / 1024:.2f} GB)"
+            )
+
+    @property
+    def leave_free_space_mb(self) -> int:
+        if not self.rb_leave.isChecked():
+            return 0
+        val = self.spin.value()
+        if val <= 0:
+            return 0
+        mb = val * 1024 if self.cmb_unit.currentText() == "GB" else val
+        return min(mb, self.max_free_mb)

@@ -13,6 +13,7 @@ A Linux replica of **Rufus 4.16** built with Python and PySide6.
 - **ISO mode** (FAT32, NTFS, exFAT, UDF, ext4 + GPT/MBR) and **DD mode**
 - Windows `autounattend.xml` customization, Linux Live persistence, checksums, bad blocks check, and disk image backup
 - **Dry-Run mode** for testing without writing to USB
+- **Experimental Settings** (opt-in via Settings): flash to a single USB partition, or reserve unallocated free space at the end of the USB
 
 ## Requirements
 

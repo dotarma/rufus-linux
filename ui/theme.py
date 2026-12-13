@@ -56,7 +56,14 @@ QGroupBox::title {
     left: 8px;
     padding: 0 4px;
 }
-QComboBox, QLineEdit, QPlainTextEdit, QTextBrowser {
+QGroupBox#ExperimentalGroup {
+    border: 1px solid #D97706;
+}
+QGroupBox#ExperimentalGroup::title {
+    color: #B45309;
+    font-weight: 700;
+}
+QComboBox, QLineEdit, QSpinBox, QPlainTextEdit, QTextBrowser {
     background-color: #FFFFFF;
     color: #111111;
     border: 1px solid #ADADAD;
@@ -204,7 +211,14 @@ QGroupBox::title {
     left: 8px;
     padding: 0 4px;
 }
-QComboBox, QLineEdit, QPlainTextEdit, QTextBrowser {
+QGroupBox#ExperimentalGroup {
+    border: 1px solid #F59E0B;
+}
+QGroupBox#ExperimentalGroup::title {
+    color: #F59E0B;
+    font-weight: 700;
+}
+QComboBox, QLineEdit, QSpinBox, QPlainTextEdit, QTextBrowser {
     background-color: #2B2B2B;
     color: #F3F3F3;
     border: 1px solid #4A4A4A;
@@ -333,31 +347,42 @@ QSlider::handle:horizontal {
 """
 
 
-def load_saved_theme() -> str:
+def load_app_settings() -> dict:
+    defaults = {
+        "theme": "light",
+        "exp_flash_partition": False,
+        "exp_ask_free_space": False,
+    }
     try:
         if CONFIG_PATH.exists():
             data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            theme = data.get("theme", "light")
-            if theme in {"light", "dark"}:
-                return theme
+            if isinstance(data, dict):
+                defaults.update(data)
     except Exception:
         pass
-    return "light"
+    if defaults.get("theme") not in {"light", "dark"}:
+        defaults["theme"] = "light"
+    defaults["exp_flash_partition"] = bool(defaults.get("exp_flash_partition", False))
+    defaults["exp_ask_free_space"] = bool(defaults.get("exp_ask_free_space", False))
+    return defaults
 
 
-def save_theme(theme: str) -> None:
+def save_app_settings(updates: dict) -> None:
     try:
         CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        data = {}
-        if CONFIG_PATH.exists():
-            try:
-                data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            except Exception:
-                data = {}
-        data["theme"] = theme
+        data = load_app_settings()
+        data.update(updates)
         CONFIG_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
     except Exception:
         pass
+
+
+def load_saved_theme() -> str:
+    return str(load_app_settings().get("theme", "light"))
+
+
+def save_theme(theme: str) -> None:
+    save_app_settings({"theme": theme})
 
 
 def _build_palette(theme: str) -> QPalette:

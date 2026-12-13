@@ -86,6 +86,38 @@ def verify_safe_target(dev_path: str, allow_usb_hdd: bool) -> dict:
     return dev
 
 
+def verify_safe_partition(part_path: str, allow_usb_hdd: bool) -> dict:
+    """Strictly verify target is a partition belonging to a safe removable/USB disk."""
+    if not re.match(r"^/dev/(sd[a-z]+[0-9]+|mmcblk[0-9]+p[0-9]+)$", part_path):
+        raise RuntimeError(f"Refusing unsafe partition path: {part_path}")
+
+    res = subprocess.run(
+        ["lsblk", "-J", "-b", "-p", "-o", "NAME,PKNAME,SIZE,TYPE,MOUNTPOINTS,FSTYPE", part_path],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(res.stdout)
+    devs = data.get("blockdevices") or []
+    if not devs:
+        raise RuntimeError(f"Partition not found: {part_path}")
+    part = devs[0]
+    if (part.get("type") or "").lower() != "part":
+        raise RuntimeError(f"Target is not a partition: {part_path}")
+
+    for mp in part.get("mountpoints") or []:
+        if mp in PROTECTED_MOUNTS:
+            raise RuntimeError(f"SAFETY BLOCK: {part_path} is mounted on protected path {mp}")
+
+    pkname = (part.get("pkname") or "").strip()
+    if not pkname:
+        raise RuntimeError(f"Could not resolve parent disk for {part_path}")
+    parent_disk = pkname if pkname.startswith("/dev/") else f"/dev/{pkname}"
+    verify_safe_target(parent_disk, allow_usb_hdd)
+    part["parent_disk"] = parent_disk
+    return part
+
+
 def unmount_all(dev_path: str) -> None:
     emit("PROGRESS", 5.0, "Closing existing volume...")
     res = subprocess.run(
@@ -152,20 +184,34 @@ def do_badblocks(dev_path: str, passes: int) -> None:
 
 def do_dd_write(job: dict) -> None:
     dev_path = job["device"]
+    target_part = (job.get("target_partition") or "").strip()
     img_path = job["image_path"]
-    verify_safe_target(dev_path, job.get("allow_usb_hdd", False))
-    unmount_all(dev_path)
+    allow_hdd = bool(job.get("allow_usb_hdd", False))
+
+    if target_part:
+        target_info = verify_safe_partition(target_part, allow_hdd)
+        write_dev = target_part
+        emit("LOG", f"[EXPERIMENTAL] DD write targeted to partition {target_part} (preserving partition table)")
+    else:
+        target_info = verify_safe_target(dev_path, allow_hdd)
+        write_dev = dev_path
+
+    unmount_all(write_dev)
 
     if job.get("bad_blocks"):
-        do_badblocks(dev_path, int(job.get("bad_blocks_passes", 1)))
+        do_badblocks(write_dev, int(job.get("bad_blocks_passes", 1)))
 
-    emit("PROGRESS", 6.0, "Clearing MBR/PBR/GPT structures...")
-    run_cmd(["wipefs", "-a", dev_path], check=False)
+    emit("PROGRESS", 6.0, "Clearing signatures..." if target_part else "Clearing MBR/PBR/GPT structures...")
+    run_cmd(["wipefs", "-a", write_dev], check=False)
 
     p = Path(img_path)
     ext = p.suffix.lower()
     total = p.stat().st_size
-    emit("LOG", f"Writing in DD Image mode: {img_path} -> {dev_path}")
+    target_bytes = int(target_info.get("size") or 0)
+    if ext not in {".gz", ".bz2", ".xz", ".lzma"} and target_bytes > 0 and total > target_bytes:
+        raise RuntimeError(f"Image ({total} bytes) is larger than target {write_dev} ({target_bytes} bytes)")
+
+    emit("LOG", f"Writing in DD Image mode: {img_path} -> {write_dev}")
 
     if ext == ".gz":
         src_ctx = gzip.open(p, "rb")
@@ -183,7 +229,7 @@ def do_dd_write(job: dict) -> None:
     chunk = 4 * 1024 * 1024
     done = 0
     t0 = time.monotonic()
-    with src_ctx as src, open(dev_path, "wb", buffering=0) as dst:
+    with src_ctx as src, open(write_dev, "wb", buffering=0) as dst:
         while True:
             buf = src.read(chunk)
             if not buf:
@@ -200,10 +246,11 @@ def do_dd_write(job: dict) -> None:
         os.fsync(dst.fileno())
 
     emit("PROGRESS", 99.0, "Finalizing, please wait...")
-    run_cmd(["sync"], check=False)
-    run_cmd(["partprobe", dev_path], check=False)
+    _sync_with_progress()
+    if not target_part:
+        run_cmd(["partprobe", dev_path], check=False)
     emit("PROGRESS", 100.0, "READY")
-    emit("DONE", "DD image written successfully.")
+    emit("DONE", f"DD image written successfully to {write_dev}.")
 
 
 def _mkfs_partition(part: str, fs: str, label: str, quick: bool, cluster_bytes: int) -> None:
@@ -399,6 +446,7 @@ def _sync_with_progress() -> None:
 
 def do_format_or_iso(job: dict) -> None:
     dev_path = job["device"]
+    target_part = (job.get("target_partition") or "").strip()
     mode = job["mode"]  # "format_only" or "iso_mode"
     part_scheme = job.get("partition_scheme", "GPT").upper()
     fs = job.get("file_system", "FAT32")
@@ -407,63 +455,92 @@ def do_format_or_iso(job: dict) -> None:
     cluster_bytes = int(job.get("cluster_bytes", 0))
     extended_label = bool(job.get("extended_label", True))
     persistence_mb = int(job.get("persistence_mb", 0))
+    leave_free_space_mb = max(0, int(job.get("leave_free_space_mb", 0)))
     img_path = job.get("image_path") or ""
     autounattend_xml = job.get("autounattend_xml") or ""
+    allow_hdd = bool(job.get("allow_usb_hdd", False))
 
-    dev_info = verify_safe_target(dev_path, job.get("allow_usb_hdd", False))
-    total_mb = int(dev_info.get("size") or 0) // (1024 * 1024)
-    unmount_all(dev_path)
+    if target_part:
+        # EXPERIMENTAL: Flash directly into an existing USB partition without touching partition table
+        verify_safe_partition(target_part, allow_hdd)
+        emit("LOG", f"[EXPERIMENTAL] Flashing directly into partition {target_part} (preserving partition table & other partitions)")
+        unmount_all(target_part)
 
-    if job.get("bad_blocks"):
-        do_badblocks(dev_path, int(job.get("bad_blocks_passes", 1)))
+        if job.get("bad_blocks"):
+            do_badblocks(target_part, int(job.get("bad_blocks_passes", 1)))
 
-    emit("PROGRESS", 10.0, "Clearing MBR/PBR/GPT structures...")
-    run_cmd(["wipefs", "-a", dev_path], check=False)
-    # Zero first 2 MiB to ensure clean table
-    with open(dev_path, "r+b", buffering=0) as f:
-        f.write(b"\x00" * (2 * 1024 * 1024))
-        os.fsync(f.fileno())
+        emit("PROGRESS", 18.0, f"Clearing partition signatures ({target_part})...")
+        run_cmd(["wipefs", "-a", target_part], check=False)
 
-    emit("PROGRESS", 18.0, f"Partitioning ({part_scheme})...")
-    ptable = "gpt" if part_scheme == "GPT" else "msdos"
-    run_cmd(["parted", "-s", dev_path, "mklabel", ptable])
-
-    parted_fs = "fat32"
-    if fs.upper() == "NTFS":
-        parted_fs = "ntfs"
-    elif fs.upper() == "EXT4":
-        parted_fs = "ext4"
-
-    if persistence_mb > 0 and total_mb > (persistence_mb + 256):
-        split_end = f"{total_mb - persistence_mb}MiB"
-        run_cmd(["parted", "-s", "-a", "optimal", dev_path, "mkpart", "primary", parted_fs, "1MiB", split_end])
-        run_cmd(["parted", "-s", "-a", "optimal", dev_path, "mkpart", "primary", "ext4", split_end, "100%"])
+        p1 = target_part
+        emit("PROGRESS", 28.0, f"Formatting {p1} ({fs})...")
+        _mkfs_partition(p1, fs, label, quick, cluster_bytes)
     else:
-        run_cmd(["parted", "-s", "-a", "optimal", dev_path, "mkpart", "primary", parted_fs, "1MiB", "100%"])
+        dev_info = verify_safe_target(dev_path, allow_hdd)
+        total_mb = int(dev_info.get("size") or 0) // (1024 * 1024)
+        unmount_all(dev_path)
 
-    if part_scheme == "GPT":
-        run_cmd(["parted", "-s", dev_path, "set", "1", "msftdata", "on"], check=False)
-    else:
-        run_cmd(["parted", "-s", dev_path, "set", "1", "boot", "on"], check=False)
+        if job.get("bad_blocks"):
+            do_badblocks(dev_path, int(job.get("bad_blocks_passes", 1)))
 
-    run_cmd(["partprobe", dev_path], check=False)
-    run_cmd(["udevadm", "settle"], check=False)
-    time.sleep(1.0)
+        emit("PROGRESS", 10.0, "Clearing MBR/PBR/GPT structures...")
+        run_cmd(["wipefs", "-a", dev_path], check=False)
+        # Zero first 2 MiB to ensure clean table
+        with open(dev_path, "r+b", buffering=0) as f:
+            f.write(b"\x00" * (2 * 1024 * 1024))
+            os.fsync(f.fileno())
 
-    p1 = partition_node(dev_path, 1)
-    if not os.path.exists(p1):
-        time.sleep(1.5)
-    if not os.path.exists(p1):
-        raise RuntimeError(f"Partition node did not appear: {p1}")
+        emit("PROGRESS", 18.0, f"Partitioning ({part_scheme})...")
+        ptable = "gpt" if part_scheme == "GPT" else "msdos"
+        run_cmd(["parted", "-s", dev_path, "mklabel", ptable])
 
-    emit("PROGRESS", 28.0, f"Formatting ({fs})...")
-    _mkfs_partition(p1, fs, label, quick, cluster_bytes)
+        parted_fs = "fat32"
+        if fs.upper() == "NTFS":
+            parted_fs = "ntfs"
+        elif fs.upper() == "EXT4":
+            parted_fs = "ext4"
 
-    if persistence_mb > 0 and total_mb > (persistence_mb + 256):
-        p2 = partition_node(dev_path, 2)
-        if os.path.exists(p2):
-            emit("PROGRESS", 35.0, "Formatting persistent partition (ext4 / casper-rw)...")
-            run_cmd(["mkfs.ext4", "-F", "-L", "casper-rw", p2])
+        usable_mb = total_mb
+        if leave_free_space_mb > 0 and total_mb > (leave_free_space_mb + 256):
+            usable_mb = total_mb - leave_free_space_mb
+            emit(
+                "LOG",
+                f"[EXPERIMENTAL] Leaving ~{leave_free_space_mb} MiB unallocated free space at end of {dev_path} (usable: {usable_mb} MiB / {total_mb} MiB)",
+            )
+            end_spec = f"{usable_mb}MiB"
+        else:
+            end_spec = "100%"
+
+        if persistence_mb > 0 and usable_mb > (persistence_mb + 256):
+            split_end = f"{usable_mb - persistence_mb}MiB"
+            run_cmd(["parted", "-s", "-a", "optimal", dev_path, "mkpart", "primary", parted_fs, "1MiB", split_end])
+            run_cmd(["parted", "-s", "-a", "optimal", dev_path, "mkpart", "primary", "ext4", split_end, end_spec])
+        else:
+            run_cmd(["parted", "-s", "-a", "optimal", dev_path, "mkpart", "primary", parted_fs, "1MiB", end_spec])
+
+        if part_scheme == "GPT":
+            run_cmd(["parted", "-s", dev_path, "set", "1", "msftdata", "on"], check=False)
+        else:
+            run_cmd(["parted", "-s", dev_path, "set", "1", "boot", "on"], check=False)
+
+        run_cmd(["partprobe", dev_path], check=False)
+        run_cmd(["udevadm", "settle"], check=False)
+        time.sleep(1.0)
+
+        p1 = partition_node(dev_path, 1)
+        if not os.path.exists(p1):
+            time.sleep(1.5)
+        if not os.path.exists(p1):
+            raise RuntimeError(f"Partition node did not appear: {p1}")
+
+        emit("PROGRESS", 28.0, f"Formatting ({fs})...")
+        _mkfs_partition(p1, fs, label, quick, cluster_bytes)
+
+        if persistence_mb > 0 and usable_mb > (persistence_mb + 256):
+            p2 = partition_node(dev_path, 2)
+            if os.path.exists(p2):
+                emit("PROGRESS", 35.0, "Formatting persistent partition (ext4 / casper-rw)...")
+                run_cmd(["mkfs.ext4", "-F", "-L", "casper-rw", p2])
 
     mnt_dir = tempfile.mkdtemp(prefix="rufus_linux_mnt_")
     try:
