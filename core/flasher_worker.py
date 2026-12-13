@@ -244,6 +244,159 @@ def _mkfs_partition(part: str, fs: str, label: str, quick: bool, cluster_bytes: 
         raise RuntimeError(f"Unsupported filesystem: {fs}")
 
 
+def _extract_iso_loop_copy(img_path: str, mnt_dir: str) -> bool:
+    """Mount ISO via loop device and copy files with real-time byte-level progress."""
+    iso_mnt = tempfile.mkdtemp(prefix="rufus_linux_iso_")
+    mounted = False
+    try:
+        res = subprocess.run(
+            ["mount", "-o", "loop,ro", img_path, iso_mnt],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            emit("LOG", f"Loop mount unavailable ({res.stderr.strip()}), falling back to 7z...")
+            return False
+        mounted = True
+        emit("LOG", f"Mounted ISO read-only at {iso_mnt}; scanning files...")
+
+        dirs: list[str] = []
+        files: list[tuple[str, str, int]] = []
+        total_bytes = 0
+        for root, dnames, fnames in os.walk(iso_mnt):
+            rel_root = os.path.relpath(root, iso_mnt)
+            if rel_root != ".":
+                dirs.append(rel_root)
+            for fn in fnames:
+                src_p = os.path.join(root, fn)
+                rel_p = fn if rel_root == "." else os.path.join(rel_root, fn)
+                dst_p = os.path.join(mnt_dir, rel_p)
+                try:
+                    sz = os.path.getsize(src_p)
+                except OSError:
+                    sz = 0
+                files.append((src_p, dst_p, sz))
+                total_bytes += sz
+
+        for d in dirs:
+            os.makedirs(os.path.join(mnt_dir, d), exist_ok=True)
+
+        emit("LOG", f"Copying {len(files)} files ({total_bytes / (1024 * 1024):.1f} MiB)...")
+        copied = 0
+        t0 = time.monotonic()
+        last_emit = 0.0
+        chunk = 2 * 1024 * 1024
+
+        for src_p, dst_p, _sz in files:
+            os.makedirs(os.path.dirname(dst_p), exist_ok=True)
+            rel_name = os.path.relpath(src_p, iso_mnt)
+            with open(src_p, "rb") as fsrc, open(dst_p, "wb") as fdst:
+                while True:
+                    buf = fsrc.read(chunk)
+                    if not buf:
+                        break
+                    fdst.write(buf)
+                    copied += len(buf)
+                    now = time.monotonic()
+                    if now - last_emit >= 0.15:
+                        iso_pct = min(100.0, (copied * 100.0 / total_bytes)) if total_bytes > 0 else 100.0
+                        overall = 40.0 + (iso_pct * 0.54)
+                        mb_s = copied / (1024 * 1024) / max(0.1, now - t0)
+                        emit("PROGRESS", round(overall, 1), f"Copying ISO files: {iso_pct:.1f}% ({mb_s:.1f} MB/s)")
+                        last_emit = now
+            emit("LOG", f"  Copied {rel_name}")
+
+        emit("PROGRESS", 94.0, "Copying ISO files: 100.0%")
+        return True
+    finally:
+        if mounted:
+            subprocess.run(["umount", iso_mnt], capture_output=True, text=True)
+        shutil.rmtree(iso_mnt, ignore_errors=True)
+
+
+def _extract_iso_7z_fallback(img_path: str, mnt_dir: str) -> None:
+    """Fallback 7z extractor with real-time statvfs byte progress (fixes \\r pipe buffering)."""
+    import threading
+
+    total_bytes = max(1, os.path.getsize(img_path))
+    st0 = os.statvfs(mnt_dir)
+    base_used = (st0.f_blocks - st0.f_bfree) * st0.f_frsize
+    stop_evt = threading.Event()
+    t0 = time.monotonic()
+
+    def _poll_usage() -> None:
+        while not stop_evt.is_set():
+            try:
+                st = os.statvfs(mnt_dir)
+                written = max(0, (st.f_blocks - st.f_bfree) * st.f_frsize - base_used)
+                iso_pct = min(99.5, written * 100.0 / total_bytes)
+                overall = 40.0 + (iso_pct * 0.54)
+                mb_s = written / (1024 * 1024) / max(0.1, time.monotonic() - t0)
+                emit("PROGRESS", round(overall, 1), f"Copying ISO files: {iso_pct:.1f}% ({mb_s:.1f} MB/s)")
+            except Exception:
+                pass
+            stop_evt.wait(0.35)
+
+    poller = threading.Thread(target=_poll_usage, daemon=True)
+    poller.start()
+    try:
+        proc = subprocess.Popen(
+            ["7z", "x", "-y", f"-o{mnt_dir}", img_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        assert proc.stdout is not None
+        for raw in iter(lambda: proc.stdout.read(4096), b""):
+            txt = raw.decode("utf-8", errors="replace")
+            for seg in re.split(r"[\r\n]+", txt):
+                seg = seg.strip()
+                if seg.startswith("- ") or "Extracting" in seg:
+                    emit("LOG", seg[:120])
+        rc = proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"ISO extraction failed (7z exit code {rc})")
+    finally:
+        stop_evt.set()
+        poller.join(timeout=1.0)
+    emit("PROGRESS", 94.0, "Copying ISO files: 100.0%")
+
+
+def _sync_with_progress() -> None:
+    """Run sync while reporting remaining kernel Dirty+Writeback cache in MB."""
+    import threading
+
+    proc = subprocess.Popen(["sync"])
+    stop_evt = threading.Event()
+
+    def _read_dirty_kb() -> int:
+        total = 0
+        try:
+            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith(("Dirty:", "Writeback:")):
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            total += int(parts[1])
+        except Exception:
+            pass
+        return total
+
+    def _poll() -> None:
+        while not stop_evt.is_set() and proc.poll() is None:
+            dkb = _read_dirty_kb()
+            if dkb >= 1024:
+                emit("PROGRESS", 97.5, f"Flushing buffers ({dkb / 1024:.0f} MB left)...")
+            else:
+                emit("PROGRESS", 98.5, "Finalizing, please wait...")
+            stop_evt.wait(0.5)
+
+    t = threading.Thread(target=_poll, daemon=True)
+    t.start()
+    proc.wait()
+    stop_evt.set()
+    t.join(timeout=1.0)
+
+
 def do_format_or_iso(job: dict) -> None:
     dev_path = job["device"]
     mode = job["mode"]  # "format_only" or "iso_mode"
@@ -320,29 +473,8 @@ def do_format_or_iso(job: dict) -> None:
 
             if mode == "iso_mode" and img_path:
                 emit("LOG", f"Extracting ISO files from {img_path} to {mnt_dir}")
-                proc = subprocess.Popen(
-                    ["7z", "x", "-y", "-bsp1", f"-o{mnt_dir}", img_path],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    bufsize=1,
-                )
-                pct_re = re.compile(r"(\d+)%")
-                assert proc.stdout is not None
-                for raw in proc.stdout:
-                    line = raw.strip()
-                    if not line:
-                        continue
-                    m = pct_re.search(line)
-                    if m:
-                        p7z = int(m.group(1))
-                        overall = 40.0 + (p7z * 0.54)
-                        emit("PROGRESS", round(overall, 1), f"Copying ISO files: {p7z}%")
-                    elif line.startswith("- ") or "Extracting" in line:
-                        emit("LOG", line[:120])
-                rc = proc.wait()
-                if rc != 0:
-                    raise RuntimeError(f"ISO extraction failed (7z exit code {rc})")
+                if not _extract_iso_loop_copy(img_path, mnt_dir):
+                    _extract_iso_7z_fallback(img_path, mnt_dir)
 
             if autounattend_xml:
                 emit("PROGRESS", 95.0, "Applying Windows customization (autounattend.xml)...")
@@ -351,8 +483,9 @@ def do_format_or_iso(job: dict) -> None:
                 emit("LOG", f"Wrote {out_xml}")
 
             if extended_label:
-                autorun = Path(mnt_dir) / "autorun.inf"
-                if not autorun.exists():
+                existing = {p.name.lower() for p in Path(mnt_dir).iterdir()}
+                if "autorun.inf" not in existing:
+                    autorun = Path(mnt_dir) / "autorun.inf"
                     autorun.write_text(
                         f"[AutoRun]\r\nLabel={label.strip() or 'Rufus USB'}\r\n",
                         encoding="utf-8",
@@ -360,12 +493,12 @@ def do_format_or_iso(job: dict) -> None:
                     emit("LOG", f"Created {autorun}")
 
             emit("PROGRESS", 97.0, "Finalizing, please wait...")
-            run_cmd(["sync"], check=False)
+            _sync_with_progress()
             run_cmd(["umount", mnt_dir])
     finally:
         shutil.rmtree(mnt_dir, ignore_errors=True)
 
-    run_cmd(["sync"], check=False)
+    _sync_with_progress()
     emit("PROGRESS", 100.0, "READY")
     emit("DONE", "Operation completed successfully.")
 
