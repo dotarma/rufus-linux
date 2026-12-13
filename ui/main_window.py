@@ -8,8 +8,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QPointF, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QPolygonF, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -77,6 +77,26 @@ def _theme_icon(is_dark: bool) -> QIcon:
         p.setBrush(Qt.NoBrush)
         p.drawArc(5, 5, 14, 14, 65 * 16, 235 * 16)
         p.drawArc(9, 4, 11, 12, 130 * 16, 145 * 16)
+    p.end()
+    return QIcon(pm)
+
+
+def _refresh_icon(is_dark: bool) -> QIcon:
+    """Draw a crisp 24x24 circular refresh arrow icon matching Rufus toolbar icons."""
+    pm = QPixmap(24, 24)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    stroke = QColor("#60CDFF" if is_dark else "#2B74B5")
+    pen = QPen(stroke, 1.8)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.drawArc(5, 5, 14, 14, 40 * 16, 285 * 16)
+    # Arrowhead at top-right of the arc
+    p.setBrush(stroke)
+    arrow = QPolygonF([QPointF(19.5, 4.5), QPointF(19.5, 9.8), QPointF(14.5, 9.2)])
+    p.drawPolygon(arrow)
     p.end()
     return QIcon(pm)
 
@@ -172,6 +192,11 @@ class RufusMainWindow(QMainWindow):
         dev_row.setSpacing(6)
         self.cmb_device = QComboBox()
         self.cmb_device.currentIndexChanged.connect(self._on_device_changed)
+        self.btn_refresh_dev = QToolButton()
+        self.btn_refresh_dev.setObjectName("IconBtn")
+        self.btn_refresh_dev.setIconSize(QSize(20, 20))
+        self.btn_refresh_dev.setFixedSize(26, 26)
+        self.btn_refresh_dev.clicked.connect(lambda: self.refresh_devices(force_log=True))
         self.btn_save_img = QToolButton()
         self.btn_save_img.setObjectName("IconBtn")
         self.btn_save_img.setIcon(_icon("tb24_4.png"))
@@ -179,6 +204,7 @@ class RufusMainWindow(QMainWindow):
         self.btn_save_img.setFixedSize(26, 26)
         self.btn_save_img.clicked.connect(self._on_save_disk_image)
         dev_row.addWidget(self.cmb_device, 1)
+        dev_row.addWidget(self.btn_refresh_dev)
         dev_row.addWidget(self.btn_save_img)
         root.addLayout(dev_row)
 
@@ -480,6 +506,11 @@ class RufusMainWindow(QMainWindow):
         self._update_toggle_texts()
 
         # Tooltips (exact MSG_* strings from rufus.loc)
+        self.btn_refresh_dev.setToolTip(
+            "Làm mới danh sách thiết bị & phân vùng (F5)"
+            if L.lang == "vi-VN"
+            else "Refresh devices and partitions (F5)"
+        )
         self.btn_save_img.setToolTip(L.get("MSG_304", "Create a disk image of the selected device"))
         self.btn_checksum.setToolTip(L.get("MSG_272", "Compute the MD5, SHA1 and SHA256 checksums for the selected image"))
         self.btn_select.setToolTip(L.get("MSG_165", "Click to select or download an image..."))
@@ -653,6 +684,7 @@ class RufusMainWindow(QMainWindow):
             apply_theme(app, self.theme)
         is_dark = self.theme == "dark"
         self.btn_theme.setIcon(_theme_icon(is_dark))
+        self.btn_refresh_dev.setIcon(_refresh_icon(is_dark))
         self.btn_theme.setToolTip(
             "Switch to Light Mode (Ctrl+Alt+T)" if is_dark else "Switch to Dark Mode (Ctrl+Alt+T)"
         )
@@ -692,8 +724,18 @@ class RufusMainWindow(QMainWindow):
 
     def refresh_devices(self, force_log: bool = False) -> None:
         found = list_usb_devices(list_usb_hdd=self.chk_usb_hdd.isChecked())
-        old_sig = [(d.path, d.size_bytes, d.primary_label) for d in self.devices]
-        new_sig = [(d.path, d.size_bytes, d.primary_label) for d in found]
+        def _sig(devs: List[USBDevice]) -> list:
+            return [
+                (
+                    d.path,
+                    d.size_bytes,
+                    d.primary_label,
+                    tuple((p.path, p.size_bytes, p.label, p.fstype) for p in d.partitions),
+                )
+                for d in devs
+            ]
+        old_sig = _sig(self.devices)
+        new_sig = _sig(found)
         if not force_log and old_sig == new_sig:
             return
 
@@ -1042,6 +1084,7 @@ class RufusMainWindow(QMainWindow):
         for w in (
             self.cmb_device,
             self.cmb_target_part,
+            self.btn_refresh_dev,
             self.btn_save_img,
             self.cmb_boot,
             self.btn_checksum,
