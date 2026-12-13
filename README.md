@@ -2,6 +2,10 @@
 
 A Linux replica of **Rufus 4.16** built with Python and PySide6.
 
+| Light Mode | Dark Mode |
+| :---: | :---: |
+| ![Light Mode](assets/preview/light.png) | ![Dark Mode](assets/preview/dark.png) |
+
 ## Features
 
 - Rufus 4.16 UI with **Light / Dark Mode** and **English / Tiếng Việt**
